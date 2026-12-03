@@ -6,10 +6,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: pre412, ref: ecc63b4d8e21c3acb7049bf202fe080d758adec4, nibabel: ''}
-          - {name: post412, ref: 38dd8ea1e, nibabel: ''}
-          - {name: post412-nibabel55, ref: 38dd8ea1e, nibabel: '5.5.0'}
-          - {name: pre412-nibabel542, ref: ecc63b4d8e21c3acb7049bf202fe080d758adec4, nibabel: '5.4.2'}
+          - {name: post412, ref: 38dd8ea1e767cd6e71134a7d302805bcc98eabeb, nibabel: ''}
+          - {name: post412-nibabel55, ref: 38dd8ea1e767cd6e71134a7d302805bcc98eabeb, nibabel: '5.5.0'}
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
