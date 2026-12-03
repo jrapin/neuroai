@@ -1,0 +1,56 @@
+name: debug-hang
+on: push
+jobs:
+  hang:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: pre412, ref: ecc63b4d8e21c3acb7049bf202fe080d758adec4, nibabel: ''}
+          - {name: post412, ref: 38dd8ea1e, nibabel: ''}
+          - {name: post412-nibabel55, ref: 38dd8ea1e, nibabel: '5.5.0'}
+          - {name: pre412-nibabel542, ref: ecc63b4d8e21c3acb7049bf202fe080d758adec4, nibabel: '5.4.2'}
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-python-env
+        with:
+          install-neuralreport: 'true'
+          restore-data-caches: 'false'
+      - name: environment
+        env:
+          NIBABEL: ${{ matrix.nibabel }}
+        run: |
+          source .venv/bin/activate
+          if [[ -n "$NIBABEL" ]]; then uv pip install "nibabel==$NIBABEL"; fi
+          uv pip install py-spy
+          nproc
+          lscpu | grep -E 'Model name|^CPU\(s\)|Thread'
+          python -c "import nibabel, torch; print(nibabel.__version__); print(torch.__config__.parallel_info())"
+      - name: run tests, dump stacks on hang
+        run: |
+          source .venv/bin/activate
+          cd neuralreport-repo
+          run() {
+            python -X faulthandler -m pytest -q -p no:cacheprovider "$@" > /tmp/out.log 2>&1 &
+            local pid=$!
+            for i in $(seq 1 36); do sleep 5; kill -0 $pid 2>/dev/null || break; done
+            if kill -0 $pid 2>/dev/null; then
+              echo "HANG: $*"
+              for p in $(pgrep -f 'pytest -q -p no:cacheprovider'); do
+                echo "--- pid $p"; sudo env "PATH=$PATH" py-spy dump --native --pid $p | head -45
+              done
+              pkill -9 -f 'pytest -q -p no:cacheprovider' || true
+            else
+              wait $pid; echo "EXIT $?: $*"
+            fi
+            grep -E 'passed|failed' /tmp/out.log | tail -1
+          }
+          run "tests/test_analysis.py::test_process_backend_matches_inline"
+          first8=$(python -m pytest --collect-only -q -p no:cacheprovider tests/test_analysis.py 2>/dev/null | grep '::' | head -8)
+          run $first8
