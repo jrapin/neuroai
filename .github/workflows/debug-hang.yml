@@ -1,16 +1,15 @@
 name: debug-hang
-on: push
+on: [push, pull_request]
 jobs:
   hang:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {name: post412, ref: 38dd8ea1e767cd6e71134a7d302805bcc98eabeb, nibabel: '', warm: ''}
-          - {name: post412-warm, ref: 38dd8ea1e767cd6e71134a7d302805bcc98eabeb, nibabel: '', warm: '1'}
-          - {name: pre412-warm, ref: ecc63b4d8e21c3acb7049bf202fe080d758adec4, nibabel: '', warm: '1'}
+          - {name: pre412, ref: ecc63b4d8e21c3acb7049bf202fe080d758adec4}
+          - {name: post412, ref: 38dd8ea1e767cd6e71134a7d302805bcc98eabeb}
     name: ${{ matrix.name }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository_owner == 'facebookresearch' && '8-core-ubuntu' || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -25,18 +24,22 @@ jobs:
           install-neuralreport: 'true'
           restore-data-caches: 'false'
       - name: environment
-        env:
-          NIBABEL: ${{ matrix.nibabel }}
         run: |
           source .venv/bin/activate
-          if [[ -n "$NIBABEL" ]]; then uv pip install "nibabel==$NIBABEL"; fi
           uv pip install py-spy
           nproc
           lscpu | grep -E 'Model name|^CPU\(s\)|Thread'
-          python -c "import nibabel, torch; print(nibabel.__version__); print(torch.__config__.parallel_info())"
-      - name: run tests, dump stacks on hang
+          python -c "import torch; print(torch.__config__.parallel_info())"
+      - name: fork repro
         env:
-          WARM: ${{ matrix.warm }}
+          OPENBLAS_NUM_THREADS: 1
+        run: |
+          source .venv/bin/activate
+          python dbg/.github/debug/fork_repro.py small || true
+          python dbg/.github/debug/fork_repro.py large || true
+      - name: test, dump stacks on hang
+        env:
+          OPENBLAS_NUM_THREADS: 1
           PYTHONPATH: ${{ github.workspace }}/dbg/.github/debug
         run: |
           source .venv/bin/activate
@@ -44,18 +47,16 @@ jobs:
           run() {
             python -X faulthandler -m pytest -q -s -p ompwarm -p no:cacheprovider "$@" > /tmp/out.log 2>&1 &
             local pid=$!
-            for i in $(seq 1 36); do sleep 5; kill -0 $pid 2>/dev/null || break; done
+            for i in $(seq 1 24); do sleep 5; kill -0 $pid 2>/dev/null || break; done
             if kill -0 $pid 2>/dev/null; then
               echo "HANG: $*"
-              for p in $(pgrep -f 'pytest -q -p no:cacheprovider'); do
-                echo "--- pid $p"; sudo env "PATH=$PATH" py-spy dump --native --pid $p | head -45
+              for p in $(pgrep -f 'pytest -q -s -p ompwarm'); do
+                echo "--- pid $p"; sudo env "PATH=$PATH" py-spy dump --native --pid $p | head -30
               done
-              pkill -9 -f 'pytest -q -p no:cacheprovider' || true
+              pkill -9 -f 'pytest -q -s -p ompwarm' || true
             else
               wait $pid; echo "EXIT $?: $*"
             fi
-            grep -E 'passed|failed|threads' /tmp/out.log | tail -12
+            grep -E 'passed|failed|threads' /tmp/out.log | tail -4
           }
-          run "tests/test_analysis.py::test_process_backend_matches_inline"
-          first8=$(python -m pytest --collect-only -q -p no:cacheprovider tests/test_analysis.py 2>/dev/null | grep '::' | head -8)
-          run $first8
+          for i in 1 2 3; do run "tests/test_analysis.py::test_process_backend_matches_inline"; done
